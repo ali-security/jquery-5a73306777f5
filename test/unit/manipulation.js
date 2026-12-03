@@ -2570,3 +2570,158 @@ asyncTest( "Sanitized HTML doesn't get unsanitized (CVE-2020-11022)", function()
 	};
 	check();
 });
+
+test( "<option>/<optgroup> HTML isn't parsed inside a <select> wrapper (gh-4647)", function() {
+
+	var div,
+		probe = document.createElement("div");
+
+	// Support: IE <=9 only
+	// IE <=9 replaces <option> tags with their contents when inserted outside of
+	// the select element, so the select wrapper is still required there.
+	probe.innerHTML = "<option></option>";
+	if ( !probe.lastChild ) {
+		expect( 1 );
+		ok( true, "<option> needs a <select> wrapper in this browser" );
+		return;
+	}
+
+	expect( 8 );
+
+	// Inside a <select> wrapper the stray </select> would close the wrapper and
+	// change how the rest of the markup is parsed.
+	div = jQuery("<option>a</option></select><b>b</b>");
+	equal( div.length, 2, "jQuery(): option and its sibling are both created" );
+	equal( div[ 0 ] && div[ 0 ].nodeName.toLowerCase(), "option", "jQuery(): first node is the option" );
+	equal( div[ 1 ] && div[ 1 ].nodeName.toLowerCase(), "b", "jQuery(): second node is the sibling" );
+
+	equal( jQuery.parseHTML("<optgroup label='g'></optgroup></select><b>b</b>").length, 2,
+		"jQuery.parseHTML(): optgroup and its sibling are both created" );
+
+	div = jQuery("<div></div>").html("<option>a</option></select><b>b</b>");
+	equal( div.children().length, 2, "html(): option and its sibling are both created" );
+
+	div = jQuery("<div></div>").append("<optgroup label='g'></optgroup></select><b>b</b>");
+	equal( div.children().length, 2, "append(): optgroup and its sibling are both created" );
+
+	// <option> markup still lands where it is meant to go
+	div = jQuery("<select></select>").append("<option>1</option><option>2</option>");
+	equal( div.children("option").length, 2, "append(): options are added to a select" );
+
+	div = jQuery("<select></select>").html("<optgroup label='g'><option>1</option></optgroup>");
+	equal( div.find("optgroup > option").length, 1, "html(): optgroup is added to a select" );
+});
+
+asyncTest( "Sanitized <option>/<optgroup> HTML doesn't get unsanitized (gh-4647)", function() {
+
+	var container, waited, i, j, inject, check,
+		cases = [],
+		executed = {},
+
+		// Each "#" is replaced with the index of the case, which the payload passes to xss()
+		// Markup that is only harmful when parsed inside a <select> wrapper: the stray
+		// </select> closes the wrapper and the rest is re-parsed in another context.
+		htmlStrings = [
+
+			// Browsers that parse <select> contents in the legacy "in select" mode ignore
+			// <style>/<xmp> there, so the <img> ends up outside of the raw text element
+			"<option><style></option></select><img src=url404 onerror=xss(#)></style>",
+			"<optgroup><style></optgroup></select><img src=url404 onerror=xss(#)></style>",
+			"<option><xmp></option></select><img src=url404 onerror=xss(#)></xmp>",
+
+			// Outside of a <select>, the </select> is ignored and the <img> stays CDATA text
+			// of an SVG/MathML <style>; inside the wrapper (with any <select> parser) the
+			// </select> closes both the foreign element and the wrapper, so <style> turns
+			// into a raw text element that ends right before the <img>
+			"<option><svg></select><style><![CDATA[</style><img src=url404 onerror=xss(#)>]]></style></svg></option>",
+			"<optgroup><math></select><style><![CDATA[</style><img src=url404 onerror=xss(#)>]]></style></math></optgroup>"
+		],
+		methods = [
+			[ "html", function( html ) {
+				jQuery("<div></div>").appendTo( container ).html( html );
+			} ],
+			[ "append", function( html ) {
+				jQuery("<div></div>").appendTo( container ).append( html );
+			} ],
+			[ "prepend", function( html ) {
+				jQuery("<div></div>").appendTo( container ).prepend( html );
+			} ],
+			[ "before", function( html ) {
+				jQuery("<div></div>").appendTo( container ).before( html );
+			} ],
+			[ "after", function( html ) {
+				jQuery("<div></div>").appendTo( container ).after( html );
+			} ],
+			[ "replaceWith", function( html ) {
+				jQuery("<div></div>").appendTo( container ).replaceWith( html );
+			} ],
+			[ "jQuery", function( html ) {
+				jQuery( html );
+			} ],
+			[ "jQuery.parseHTML", function( html ) {
+
+				// Use the live document as context; the default inert document
+				// never loads images, so it couldn't expose the payload
+				jQuery.parseHTML( html, document );
+			} ]
+		];
+
+	expect( ( htmlStrings.length + 1 ) * methods.length );
+
+	Globals.register("xss");
+	window.xss = function( index ) {
+		executed[ index ] = true;
+	};
+
+	container = jQuery("<div></div>").appendTo("#qunit-fixture");
+
+	inject = function( method, html, isControl ) {
+		html = html.replace( "#", cases.length );
+		cases.push({
+			control: isControl,
+			label: method[ 0 ] + "( " + html + " )"
+		});
+		method[ 1 ]( html );
+	};
+
+	for ( j = 0; j < methods.length; j++ ) {
+		for ( i = 0; i < htmlStrings.length; i++ ) {
+			inject( methods[ j ], htmlStrings[ i ], false );
+		}
+
+		// Control: a plainly injected handler does run through the same method,
+		// so any payload above that got unsanitized would be caught
+		inject( methods[ j ], "<img src=url404 onerror=xss(#)>", true );
+	}
+
+	waited = 0;
+	check = function() {
+		var pending = false;
+
+		for ( i = 0; i < cases.length; i++ ) {
+			if ( cases[ i ].control && !executed[ i ] ) {
+				pending = true;
+			}
+		}
+
+		// Wait for every control handler to run (or give up after 5 seconds)
+		if ( pending && waited < 5000 ) {
+			waited += 50;
+			setTimeout( check, 50 );
+			return;
+		}
+
+		// Give any unsanitized payload a moment more to run
+		setTimeout(function() {
+			for ( i = 0; i < cases.length; i++ ) {
+				if ( cases[ i ].control ) {
+					ok( executed[ i ], "Control handler is executed: " + cases[ i ].label );
+				} else {
+					ok( !executed[ i ], "Payload isn't executed: " + cases[ i ].label );
+				}
+			}
+			start();
+		}, 500 );
+	};
+	check();
+});
