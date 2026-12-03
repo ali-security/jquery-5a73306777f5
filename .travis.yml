@@ -1,3 +1,19 @@
 language: node_js
 node_js:
 - '0.10'
+dist: jammy
+addons:
+  chrome: stable
+  apt:
+    packages:
+    - php-cli
+script:
+# Build jQuery (default grunt task minus its jsonlint/jshint/jscs lint gates)
+- ./node_modules/.bin/grunt build:*:* uglify dist:* compare_size
+# Run the QUnit suite in headless Chrome, with PHP serving the ajax fixtures
+# (several workers: test/data/core/dont_return.php sleeps 30s and would block
+# a single-worker server)
+- PHP_CLI_SERVER_WORKERS=8 php -S 127.0.0.1:8000 -t "$TRAVIS_BUILD_DIR" > /tmp/php-server.log 2>&1 &
+- nvm install 18 && nvm use 18
+- mkdir -p /tmp/qrunner && (cd /tmp/qrunner && npm init -y > /dev/null && npm install --no-audit --no-fund puppeteer-core@21.11.0)
+- NODE_PATH=/tmp/qrunner/node_modules CHROME_BIN="$(command -v google-chrome-stable || command -v google-chrome)" node test/seal-run-tests.js http://127.0.0.1:8000/test/index.html
